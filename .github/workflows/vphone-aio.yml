@@ -1,0 +1,77 @@
+name: Build and Publish vphone-aio to GitHub Releases
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write # Required to automatically create a Release and upload files
+
+jobs:
+  build-vphone-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Free up disk space on Ubuntu runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Install zstd
+        run: |
+          sudo apt-get update && sudo apt-get install -y zstd curl
+
+      - name: Download 7 split LFS parts sequentially & merge
+        run: |
+          mkdir -p vphone_work
+          cd vphone_work
+          
+          REPO_URL="https://githubusercontent.com"
+          PARTS=("aa" "ab" "ac" "ad" "ae" "af" "ag")
+          
+          for part in "${PARTS[@]}"; do
+            FILE_NAME="vphone-aio.tar.zst.part_${part}"
+            echo "Downloading ${FILE_NAME}..."
+            curl -L --fail --retry 3 "${REPO_URL}/${FILE_NAME}" -o "${FILE_NAME}"
+            
+            echo "Appending ${FILE_NAME} to vphone-aio.tar.zst..."
+            cat "${FILE_NAME}" >> vphone-aio.tar.zst
+            
+            echo "Deleting ${FILE_NAME} to save disk space..."
+            rm -f "${FILE_NAME}"
+            df -h
+          done
+
+      - name: Extract archive & check VM structure
+        run: |
+          cd vphone_work
+          echo "Extracting vphone-aio.tar.zst..."
+          zstd -d -c vphone-aio.tar.zst | tar -xf -
+          rm -f vphone-aio.tar.zst
+          
+          echo "Extracted contents:"
+          ls -lah
+          find . -maxdepth 3
+          df -h
+
+      - name: Split extracted VM into 1.9GB chunks for GitHub Release
+        run: |
+          mkdir -p release_assets
+          # Re-pack extracted files with fast zstd compression and split into 1.9GB parts
+          tar -cf - -C vphone_work . | zstd -3 -T0 | split -b 1900M - release_assets/vphone-extracted.tar.zst.part_
+          
+          # Remove extracted folder to keep disk usage safe
+          rm -rf vphone_work
+          ls -lh release_assets/
+
+      - name: Publish files to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: vphone-build-${{ github.run_number }}
+          name: "vphone-aio Extracted Bundle #${{ github.run_number }}"
+          body: |
+            Extracted `vphone-aio` bundle ready to download.
+            To merge & extract on your device:
+            ```bash
+            cat vphone-extracted.tar.zst.part_* | zstd -d | tar -xf -
+            ```
+          files: release_assets/*
